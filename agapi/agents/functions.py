@@ -1050,12 +1050,25 @@ def alignn_ff_optimize(
 
         response = httpx.post(
             f"{api_client.api_base}/alignn_ff/optimize",
-            data=data,
+            json=data,
             headers={"Authorization": f"Bearer {api_client.api_key}"},
             timeout=api_client.timeout,
         )
         response.raise_for_status()
-        result = response.json()
+        # The endpoint streams newline-delimited JSON events
+        # ({"type": "start"}, ..., {"type": "result", "data": {...}}).
+        result = {}
+        for line in response.text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            event = json.loads(line)
+            if event.get("type") == "error":
+                return {"error": event.get("message", str(event))}
+            if event.get("type") == "result":
+                result = event.get("data", {})
+            elif "type" not in event:
+                result = event
 
         return {
             "status": "success",
