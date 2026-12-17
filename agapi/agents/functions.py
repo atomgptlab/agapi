@@ -440,11 +440,18 @@ def diffractgpt_predict(
     try:
         params = {"formula": formula, "peaks": peaks}
         result = api_client.request("diffractgpt/query", params)
-
-        return {
-            "predicted_structure": result.get("POSCAR"),
-            "formula": formula,
-        }
+        if isinstance(result, dict):
+            poscar = result.get("POSCAR")
+        else:
+            # The endpoint returns plain text: "# ..." header lines, a
+            # blank line, then the POSCAR (empty if none could be parsed).
+            body = [
+                ln for ln in str(result).splitlines() if not ln.startswith("#")
+            ]
+            poscar = "\n".join(body).strip()
+        if not poscar:
+            return {"error": "DiffractGPT returned no parseable structure"}
+        return {"predicted_structure": poscar, "formula": formula}
     except Exception as e:
         return {"error": str(e)}
 
@@ -787,7 +794,8 @@ def protein_fold(
             }
 
         # Make request to protein folding endpoint
-        params = {"sequence": sequence}
+        # This route authenticates with the APIKEY query parameter.
+        params = {"sequence": sequence, "APIKEY": api_client.api_key}
 
         response = httpx.get(
             f"{api_client.api_base}/protein_fold/query",
@@ -1134,12 +1142,28 @@ def alignn_ff_md(
 
         response = httpx.post(
             f"{api_client.api_base}/alignn_ff/md",
-            data=data,
+            json=data,
             headers={"Authorization": f"Bearer {api_client.api_key}"},
             timeout=api_client.timeout,
         )
         response.raise_for_status()
-        result = response.json()
+        # The endpoint streams newline-delimited JSON events
+        # ({"type": "start"}, ..., {"type": "result", "data": {...}}).
+        result = {}
+        for line in response.text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            event = json.loads(line)
+            if event.get("type") == "error":
+                return {
+                    "error": "ALIGNN-FF MD error: "
+                    + str(event.get("message") or event.get("detail") or event)
+                }
+            if event.get("type") == "result":
+                result = event.get("data", {})
+            elif "type" not in event:
+                result = event
 
         return {
             "status": "success",
